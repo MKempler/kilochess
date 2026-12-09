@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# big stuff stays out of git
+data/
+shards/
+checkpoints/
+runs/
+*.pgn

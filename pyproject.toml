@@ -1,0 +1,13 @@
+[project]
+name = "kilochess"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "chess>=2.0.0",
+    "numpy>=2.5.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
