@@ -24,9 +24,14 @@ class UCIEngine:
     (waiting forever on bestmove), so this talks to the engine directly.
     """
 
-    def __init__(self, path: str, options: dict[str, object] | None = None):
+    def __init__(
+        self,
+        path: str,
+        options: dict[str, object] | None = None,
+        args: list[str] | None = None,
+    ):
         self.proc = subprocess.Popen(
-            [path],
+            [path, *(args or [])],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -52,11 +57,12 @@ class UCIEngine:
             if line.startswith(prefix):
                 return line.strip()
 
-    def bestmove(self, board: chess.Board, movetime_ms: int) -> chess.Move:
+    def bestmove(self, board: chess.Board, go: str) -> chess.Move:
+        """go is the rest of the UCI go command, e.g. "movetime 50" or "nodes 1"."""
         moves = " ".join(m.uci() for m in board.move_stack)
         position = f"position fen {board.root().fen()}"
         self._send(f"{position} moves {moves}" if moves else position)
-        self._send(f"go movetime {movetime_ms}")
+        self._send(f"go {go}")
         return chess.Move.from_uci(self._wait_for("bestmove").split()[1])
 
     def quit(self) -> None:
@@ -74,7 +80,22 @@ def stockfish_player(movetime_ms: int = 50, path: str | None = None):
     engine = UCIEngine(path, {"Threads": 1, "Hash": 64})
 
     def play(board: chess.Board) -> chess.Move:
-        return engine.bestmove(board, movetime_ms)
+        return engine.bestmove(board, f"movetime {movetime_ms}")
+
+    return play
+
+
+def lc0_player(weights: str, path: str | None = None):
+    """An lc0 network with no search: one node per move, so it plays straight
+    from the network (how the Maia authors run Maia, and DeepMind's "Leela
+    policy-only" setting)."""
+    path = path or shutil.which("lc0")
+    if path is None:
+        raise RuntimeError("lc0 not found on PATH")
+    engine = UCIEngine(path, {"Threads": 1}, args=[f"--weights={weights}"])
+
+    def play(board: chess.Board) -> chess.Move:
+        return engine.bestmove(board, "nodes 1")
 
     return play
 
@@ -82,4 +103,5 @@ def stockfish_player(movetime_ms: int = 50, path: str | None = None):
 PLAYERS = {
     "random": random_player,
     "stockfish": stockfish_player,
+    "lc0": lc0_player,
 }

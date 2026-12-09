@@ -108,14 +108,17 @@ def main() -> None:
     parser.add_argument("--puzzles", default="data/puzzles.csv")
     parser.add_argument("--player", default="random", choices=sorted(players.PLAYERS))
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--weights", help="network file, for lc0")
     args = parser.parse_args()
 
     puzzles = load_puzzles(args.puzzles, args.limit)
-    player = players.PLAYERS[args.player]()
+    kwargs = {"weights": args.weights} if args.weights else {}
+    player = players.PLAYERS[args.player](**kwargs)
     start = time.time()
     results = [solve(p, player) for p in puzzles]
     elapsed = time.time() - start
-    print(f"{args.player} on {len(puzzles)} puzzles ({elapsed:.1f}s)")
+    name = args.player + (f" ({args.weights})" if args.weights else "")
+    print(f"{name} on {len(puzzles)} puzzles ({elapsed:.1f}s)")
     print(summarize(results))
 
 

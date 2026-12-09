@@ -1,9 +1,10 @@
+import os
 import shutil
 
 import chess
 import pytest
 
-from kilochess.players import random_player, stockfish_player
+from kilochess.players import lc0_player, random_player, stockfish_player
 
 
 def test_random_player_plays_legal_moves():
@@ -33,3 +34,19 @@ def test_stockfish_sees_moves_played_so_far():
     for san in ("e4", "e5", "Qh5", "Nc6", "Bc4", "Nf6"):
         board.push_san(san)
     assert play(board) == board.parse_san("Qxf7#")
+
+
+LC0_WEIGHTS = os.environ.get("LC0_WEIGHTS")
+
+
+@pytest.mark.skipif(
+    shutil.which("lc0") is None or not LC0_WEIGHTS,
+    reason="needs lc0 on PATH and LC0_WEIGHTS pointing at a network",
+)
+def test_lc0_plays_legal_moves():
+    play = lc0_player(LC0_WEIGHTS)
+    board = chess.Board()
+    for _ in range(10):
+        move = play(board)
+        assert move in board.legal_moves
+        board.push(move)
