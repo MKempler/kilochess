@@ -13,6 +13,7 @@ Two scores:
 import argparse
 import csv
 import math
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -81,6 +82,25 @@ def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
+def solve_all(puzzles: list[Puzzle], player, every: int = 500) -> list[Result]:
+    """solve() over a list, printing progress and a time estimate to stderr."""
+    results = []
+    start = time.time()
+    for i, puzzle in enumerate(puzzles, 1):
+        results.append(solve(puzzle, player))
+        if i % every == 0 and i < len(puzzles):
+            elapsed = time.time() - start
+            left = elapsed / i * (len(puzzles) - i)
+            solved = sum(r.strict for r in results)
+            print(
+                f"{i}/{len(puzzles)}  {100 * solved / i:.1f}% so far  "
+                f"{elapsed / 60:.1f} min in, ~{left / 60:.1f} min left",
+                file=sys.stderr,
+                flush=True,
+            )
+    return results
+
+
 def summarize(results: list[Result]) -> str:
     def line(label, rs):
         n = len(rs)
@@ -115,7 +135,7 @@ def main() -> None:
     kwargs = {"weights": args.weights} if args.weights else {}
     player = players.PLAYERS[args.player](**kwargs)
     start = time.time()
-    results = [solve(p, player) for p in puzzles]
+    results = solve_all(puzzles, player)
     elapsed = time.time() - start
     name = args.player + (f" ({args.weights})" if args.weights else "")
     print(f"{name} on {len(puzzles)} puzzles ({elapsed:.1f}s)")
