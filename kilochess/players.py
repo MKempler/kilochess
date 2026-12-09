@@ -1,6 +1,9 @@
 """Simple players for testing the evaluation tools."""
 
+import atexit
 import random
+import shutil
+import subprocess
 
 import chess
 
@@ -14,6 +17,69 @@ def random_player(seed: int = 0):
     return play
 
 
+class UCIEngine:
+    """Minimal blocking UCI client over a subprocess.
+
+    python-chess's SimpleEngine intermittently hung for us on Python 3.14
+    (waiting forever on bestmove), so this talks to the engine directly.
+    """
+
+    def __init__(self, path: str, options: dict[str, object] | None = None):
+        self.proc = subprocess.Popen(
+            [path],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        self._send("uci")
+        self._wait_for("uciok")
+        for name, value in (options or {}).items():
+            self._send(f"setoption name {name} value {value}")
+        self._send("isready")
+        self._wait_for("readyok")
+        atexit.register(self.quit)
+
+    def _send(self, line: str) -> None:
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+
+    def _wait_for(self, prefix: str) -> str:
+        while True:
+            line = self.proc.stdout.readline()
+            if not line:
+                raise RuntimeError("engine exited")
+            if line.startswith(prefix):
+                return line.strip()
+
+    def bestmove(self, board: chess.Board, movetime_ms: int) -> chess.Move:
+        moves = " ".join(m.uci() for m in board.move_stack)
+        position = f"position fen {board.root().fen()}"
+        self._send(f"{position} moves {moves}" if moves else position)
+        self._send(f"go movetime {movetime_ms}")
+        return chess.Move.from_uci(self._wait_for("bestmove").split()[1])
+
+    def quit(self) -> None:
+        if self.proc.poll() is None:
+            self._send("quit")
+            self.proc.wait(timeout=5)
+
+
+def stockfish_player(movetime_ms: int = 50, path: str | None = None):
+    """Full-strength Stockfish at a fixed time per move. Used as a sanity check:
+    it should solve nearly every puzzle (DeepMind report 99.8% at 50 ms)."""
+    path = path or shutil.which("stockfish")
+    if path is None:
+        raise RuntimeError("stockfish not found on PATH")
+    engine = UCIEngine(path, {"Threads": 1, "Hash": 64})
+
+    def play(board: chess.Board) -> chess.Move:
+        return engine.bestmove(board, movetime_ms)
+
+    return play
+
+
 PLAYERS = {
     "random": random_player,
+    "stockfish": stockfish_player,
 }
