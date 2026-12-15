@@ -17,6 +17,48 @@ def random_player(seed: int = 0):
     return play
 
 
+PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
+
+
+def _material(board: chess.Board, color: chess.Color) -> int:
+    return sum(
+        value * (len(board.pieces(piece, color)) - len(board.pieces(piece, not color)))
+        for piece, value in PIECE_VALUES.items()
+    )
+
+
+def greedy_player(seed: int = 0):
+    """A floor opponent a bit above random: plays mate in one if it has one,
+    otherwise the move that leaves it with the most material, looking at the
+    opponent's best immediate recapture. Ties are broken at random."""
+    rng = random.Random(seed)
+
+    def score(board: chess.Board, move: chess.Move) -> float:
+        me = board.turn
+        board.push(move)
+        try:
+            if board.is_checkmate():
+                return float("inf")
+            replies = list(board.legal_moves)
+            if not replies:
+                return 0.0  # stalemate
+            worst = float("inf")
+            for reply in replies:
+                board.push(reply)
+                worst = min(worst, -1000.0 if board.is_checkmate() else _material(board, me))
+                board.pop()
+            return worst
+        finally:
+            board.pop()
+
+    def play(board: chess.Board) -> chess.Move:
+        scored = [(score(board, m), m) for m in board.legal_moves]
+        best = max(s for s, _ in scored)
+        return rng.choice([m for s, m in scored if s == best])
+
+    return play
+
+
 class UCIEngine:
     """Minimal blocking UCI client over a subprocess.
 
@@ -102,6 +144,7 @@ def lc0_player(weights: str, path: str | None = None):
 
 PLAYERS = {
     "random": random_player,
+    "greedy": greedy_player,
     "stockfish": stockfish_player,
     "lc0": lc0_player,
 }
