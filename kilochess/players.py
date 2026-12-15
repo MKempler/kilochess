@@ -142,9 +142,18 @@ def lc0_player(weights: str, path: str | None = None):
     return play
 
 
+def net_player(weights: str):
+    """One of our own models: the move it likes best, from one look at the board."""
+    from kilochess.model import best_moves, load  # only needs torch when used
+
+    model = load(weights)
+    return lambda board: best_moves(model, [board])[0]
+
+
 PLAYERS = {
     "random": random_player,
     "greedy": greedy_player,
     "stockfish": stockfish_player,
     "lc0": lc0_player,
+    "net": net_player,
 }

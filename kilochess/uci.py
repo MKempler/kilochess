@@ -56,10 +56,12 @@ def serve(name: str, play, inp=sys.stdin, out=sys.stdout) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run a kilochess player as a UCI engine.")
-    parser.add_argument("--player", required=True, choices=["random", "greedy"])
+    parser.add_argument("--player", required=True, choices=["random", "greedy", "net"])
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--weights", help="model file, for net")
     args = parser.parse_args()
-    serve(args.player, players.PLAYERS[args.player](seed=args.seed))
+    kwargs = {"weights": args.weights} if args.player == "net" else {"seed": args.seed}
+    serve(args.player, players.PLAYERS[args.player](**kwargs))
 
 
 if __name__ == "__main__":
