@@ -3,7 +3,7 @@ import os
 import chess
 import pytest
 
-from kilochess.puzzles import Puzzle, load_puzzles, solve, wilson
+from kilochess.puzzles import Puzzle, load_puzzles, solve, solve_together, wilson
 
 DATA = "data/puzzles.csv"
 
@@ -63,3 +63,24 @@ def test_benchmark_file():
         solver_moves = iter(p.moves[1::2])
         r = solve(p, lambda b: chess.Move.from_uci(next(solver_moves)))
         assert r.strict, p.puzzle_id
+
+
+def test_solving_together_gives_the_same_results():
+    if not os.path.exists(DATA):
+        pytest.skip("puzzles.csv not downloaded")
+    puzzles = load_puzzles(DATA, 400)
+    solution = {}
+    for p in puzzles:
+        board = chess.Board(p.fen)
+        for i, uci in enumerate(p.moves):
+            if i % 2:
+                solution[board.fen()] = chess.Move.from_uci(uci)
+            board.push_uci(uci)
+
+    def player(board):  # right about five times out of six
+        fen = board.fen()
+        return next(iter(board.legal_moves)) if sum(map(ord, fen)) % 6 == 0 else solution[fen]
+
+    together = solve_together(puzzles, lambda boards: [player(b) for b in boards])
+    assert together == [solve(p, player) for p in puzzles]
+    assert 0 < sum(r.strict for r in together) < len(puzzles)

@@ -71,6 +71,37 @@ def solve(puzzle: Puzzle, player: Player) -> Result:
     return Result(puzzle, strict=True, lenient=True)
 
 
+def solve_together(
+    puzzles: list[Puzzle], pick: Callable[[list[chess.Board]], list[chess.Move]]
+) -> list[Result]:
+    """Same rules as solve(), but every puzzle moves forward at once. pick takes a
+    list of boards and returns a move for each, so a network can do them in batches."""
+    boards = [chess.Board(p.fen) for p in puzzles]
+    results: list[Result | None] = [None] * len(puzzles)
+    live, ply = list(range(len(puzzles))), 0
+    while live:
+        still = []
+        for i in live:  # the opponent's move, or the end of the solution
+            moves = puzzles[i].moves
+            if ply < len(moves):
+                boards[i].push_uci(moves[ply])
+            if ply + 1 < len(moves):
+                still.append(i)
+            else:
+                results[i] = Result(puzzles[i], strict=True, lenient=True)
+        live = []
+        for i, move in zip(still, pick([boards[i] for i in still]) if still else []):
+            if move not in boards[i].legal_moves:
+                raise ValueError(f"illegal move {move} in {boards[i].fen()}")
+            boards[i].push(move)
+            if move.uci() == puzzles[i].moves[ply + 1]:
+                live.append(i)
+            else:
+                results[i] = Result(puzzles[i], strict=False, lenient=boards[i].is_checkmate())
+        ply += 2
+    return results
+
+
 def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
     """95% Wilson score interval for k successes out of n."""
     if n == 0:
@@ -128,7 +159,7 @@ def main() -> None:
     parser.add_argument("--puzzles", default="data/puzzles.csv")
     parser.add_argument("--player", default="random", choices=sorted(players.PLAYERS))
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--weights", help="network file, for lc0")
+    parser.add_argument("--weights", help="network file, for lc0 and net")
     args = parser.parse_args()
 
     puzzles = load_puzzles(args.puzzles, args.limit)
