@@ -1,3 +1,4 @@
+import json
 import random
 
 import chess
@@ -6,6 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+import kilochess.train as training  # noqa: E402
 from kilochess import players  # noqa: E402
 from kilochess.batches import LABEL  # noqa: E402
 from kilochess.train import parser, speed_at, train  # noqa: E402
@@ -19,24 +21,77 @@ def test_learning_rate_schedule():
     assert speed_at(1000, 1000, 100) == 0
 
 
-def test_short_run_learns_and_writes_a_model_that_plays(tmp_path):
-    # "Stockfish" and the teacher both want the move from the furthest square up the board
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    """A data folder and its boards. "Stockfish" and the teacher both want the move
+    from the furthest square up the board."""
+    folder = tmp_path_factory.mktemp("data")
     boards = random_boards(6500)
     random.Random(0).shuffle(boards)
     records = make_records(boards, [[(max(options(b)), 50)] for b in boards])
-    records[:6000].tofile(tmp_path / "train-000.bin")
-    records[6000:].tofile(tmp_path / "val.bin")
+    records[:6000].tofile(folder / "train-000.bin")
+    records[6000:].tofile(folder / "val.bin")
     labels = np.zeros(6000, LABEL)
     labels["moves"][:, 0], labels["probs"][:, 0] = records["moves"][:6000, 0], 65535
     labels["win"] = 0.5
-    labels.tofile(tmp_path / "train-000.teacher")
+    labels.tofile(folder / "train-000.teacher")
+    return folder, boards
 
-    args = f"""--name t --data {tmp_path} --out {tmp_path} --dim 16 --layers 1 --passes 2 --hidden 16
+
+def small_run(data, out, *more):
+    args = f"""--name t --data {data[0]} --out {out} --dim 16 --layers 1 --passes 2 --hidden 16
         --positions 3800 --batch 32 --workers 0 --device cpu --no-compile"""
-    result = train(parser().parse_args([*args.split(), "--puzzles", ""]))
+    return train(parser().parse_args([*args.split(), "--puzzles", "", *more]))
 
-    guessing = np.mean([np.log(len(options(b))) for b in boards[6000:]])
+
+def test_short_run_learns_and_writes_a_model_that_plays(data, tmp_path):
+    result = small_run(data, tmp_path)
+
+    guessing = np.mean([np.log(len(options(b))) for b in data[1][6000:]])
     assert result["val_loss"] < 0.7 * guessing
     assert result["bytes"] == (tmp_path / "t.kilo").stat().st_size
     board = chess.Board()
     assert players.net_player(tmp_path / "t.kilo")(board) in board.legal_moves
+
+
+@pytest.fixture
+def one_thread():
+    """With more, even two identical runs differ in the last digits."""
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(threads)
+
+
+# 118 steps, rounding starts after 70: stop before that, right at it and after it
+@pytest.mark.parametrize("crash_at", [45, 71, 95])
+def test_a_resumed_run_ends_up_the_same(data, tmp_path, monkeypatch, crash_at, one_thread):
+    often = ["--log-every", "10", "--save-minutes", "0"]
+    small_run(data, tmp_path, *often)
+    expected = (tmp_path / "t.kilo").read_bytes()
+    (tmp_path / "t.kilo").unlink()
+
+    real, calls = training.losses, []
+
+    def crash(*args):
+        calls.append(1)
+        if len(calls) == crash_at:
+            raise KeyboardInterrupt
+        return real(*args)
+
+    with monkeypatch.context() as m:
+        m.setattr(training, "losses", crash)
+        with pytest.raises(KeyboardInterrupt):
+            small_run(data, tmp_path, *often)
+    assert not (tmp_path / "t.kilo").exists()
+
+    small_run(data, tmp_path, *often, "--resume")
+    assert (tmp_path / "t.kilo").read_bytes() == expected
+    steps = [r["step"] for r in map(json.loads, open(tmp_path / "t.jsonl")) if "step" in r]
+    assert steps == [*range(10, 111, 10), 118]
+
+
+def test_resuming_with_other_settings_is_refused(data, tmp_path):
+    small_run(data, tmp_path)
+    with pytest.raises(ValueError, match="lr"):
+        small_run(data, tmp_path, "--lr", "0.01", "--resume")

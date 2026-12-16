@@ -6,6 +6,9 @@ Learns from a mix of the teacher's move preferences and Stockfish's lines. The
 learning rate is constant, then falls to zero over the last quarter. From 60% of
 the run on, the weights are rounded to what the file can store. The packed file
 is what gets scored on the puzzles at the end, not the model in memory.
+
+Everything needed to carry on is saved every few minutes. After a crash, run the
+same command again with --resume.
 """
 
 import argparse
@@ -55,6 +58,30 @@ def speed_at(step: int, steps: int, warmup: int) -> float:
     return min(1.0, step / warmup, (steps - step) / (0.25 * steps))
 
 
+# a run can only be resumed with the same values for these
+FIXED = "dim layers passes hidden positions batch lr adam_lr teacher_share seed".split()
+
+
+def save_state(path: str, state: dict) -> None:
+    """Replaces the old file only once the new one is safely on disk."""
+    with open(path + ".new", "wb") as f:
+        torch.save(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".new", path)
+
+
+def load_state(path: str, args) -> dict:
+    state = torch.load(path, map_location=args.device)
+    for name in FIXED:
+        if state["args"][name] != getattr(args, name):
+            raise ValueError(
+                f"can't resume: the saved run has {name} {state['args'][name]}, "
+                f"this one {getattr(args, name)}"
+            )
+    return state
+
+
 def train(args) -> dict:
     torch.manual_seed(args.seed)
     torch.set_float32_matmul_precision("high")
@@ -72,8 +99,22 @@ def train(args) -> dict:
     steps = int(args.positions) // args.batch
     warmup = max(1, min(500, steps // 10))
     round_from = int(0.6 * steps)
+
+    os.makedirs(args.out, exist_ok=True)
+    path = os.path.join(args.out, args.name)
+    done, minutes = 0, 0.0
+    if args.resume:
+        state = load_state(path + ".state", args)
+        done, minutes = state["step"], state["minutes"]
+        if done > round_from:
+            for w in weights(model) + weights(averaged):
+                w.rounding = True
+        for name, part in (("model", model), ("averaged", averaged), ("muon", muon), ("adam", adam)):
+            part.load_state_dict(state[name])
+        del state
+
     stream = torch.utils.data.DataLoader(
-        Batches(args.data, args.batch, args.teacher_share),
+        Batches(args.data, args.batch, args.teacher_share, skip=done),
         batch_size=None,
         num_workers=args.workers,
         prefetch_factor=8 if args.workers else None,
@@ -85,9 +126,7 @@ def train(args) -> dict:
         for i in range(0, len(held_out), 2048)
     ]
 
-    os.makedirs(args.out, exist_ok=True)
-    path = os.path.join(args.out, args.name)
-    log = open(path + ".jsonl", "w")
+    log = open(path + ".jsonl", "a" if args.resume else "w")
 
     def note(record: dict) -> None:
         log.write(json.dumps(record) + "\n")
@@ -95,11 +134,14 @@ def train(args) -> dict:
         print("  ".join(f"{k} {v}" for k, v in record.items()), flush=True)
 
     note({"config": vars(args), "numbers": sum(w.raw.numel() for w in weights(model))})
+    if args.resume:
+        note({"resumed_after": done})
     run = torch.compile(model) if args.compile else model
-    start = last = time.time()
-    last_step = 0
+    last = last_save = time.time()
+    start = last - 60 * minutes
+    last_step = done
     source = iter(stream)
-    for step in range(1, steps + 1):
+    for step in range(done + 1, steps + 1):
         if step == round_from + 1:
             start_rounding(model)
             for a, w in zip(weights(averaged), weights(model)):
@@ -138,6 +180,20 @@ def train(args) -> dict:
             if step % (10 * args.log_every) == 0:
                 record["val_loss"], record["val_best"] = (round(x, 4) for x in validate(model, val))
             note(record)
+            if now - last_save >= 60 * args.save_minutes or step == steps:
+                save_state(
+                    path + ".state",
+                    {
+                        "args": vars(args),
+                        "step": step,
+                        "minutes": (now - start) / 60,
+                        "model": model.state_dict(),
+                        "averaged": averaged.state_dict(),
+                        "muon": muon.state_dict(),
+                        "adam": adam.state_dict(),
+                    },
+                )
+                last_save = now
             last, last_step = time.time(), step
 
     # keep the last weights or their running average, whichever does better on
@@ -176,6 +232,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--val-positions", type=int, default=40960)
     p.add_argument("--workers", type=int, default=12)
     p.add_argument("--log-every", type=int, default=100)
+    p.add_argument("--save-minutes", type=float, default=10, help="how often to save the run")
+    p.add_argument("--resume", action="store_true", help="carry on from the last save")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda")
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
