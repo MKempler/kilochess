@@ -59,8 +59,14 @@ def main() -> None:
     parser.add_argument("--player", required=True, choices=["random", "greedy", "net"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--weights", help="model file, for net")
+    parser.add_argument(
+        "--avoid-repeats", action="store_true", help="for net: don't repeat positions when winning"
+    )
     args = parser.parse_args()
-    kwargs = {"weights": args.weights} if args.player == "net" else {"seed": args.seed}
+    if args.player == "net":
+        kwargs = {"weights": args.weights, "avoid_repeats": args.avoid_repeats}
+    else:
+        kwargs = {"seed": args.seed}
     serve(args.player, players.PLAYERS[args.player](**kwargs))
 
 

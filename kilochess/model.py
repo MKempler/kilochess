@@ -23,6 +23,9 @@ from kilochess.relations import NUM_RELATIONS, geometry, relations
 from kilochess.rounding import Weight, pack, read_config, unpack_into
 
 
+WINNING = 0.6  # winning chances from which avoid_repeats turns down a repetition
+
+
 @dataclass(frozen=True)
 class Config:
     dim: int  # numbers per square
@@ -154,20 +157,37 @@ def load(path: str | os.PathLike, device: str = "cpu") -> Model:
     return model.to(device).eval()
 
 
+def _repeats(board: chess.Board, move: chess.Move) -> bool:
+    board.push(move)
+    seen = board.is_repetition(2)
+    board.pop()
+    return seen
+
+
 @torch.no_grad()
-def best_moves(model: Model, boards: list[chess.Board], batch: int = 1024) -> list[chess.Move]:
-    """The legal move the model likes best on each board."""
+def best_moves(
+    model: Model, boards: list[chess.Board], batch: int = 1024, avoid_repeats: bool = False
+) -> list[chess.Move]:
+    """The legal move the model likes best on each board.
+
+    The model only sees the current board, so it can repeat its way into a draw
+    in a won game. With avoid_repeats, when it thinks it is winning, moves that
+    bring back an earlier position of the game are skipped if there are others.
+    The second time already counts, since the third can be the opponent's move."""
     device = model.square.raw.device
     picked = []
     for at in range(0, len(boards), batch):
         part = boards[at : at + batch]
         squares, castling, ep = zip(*(encode_board(b) for b in part))
-        scores, _ = model(
+        scores, win = model(
             torch.from_numpy(np.stack(squares)).long().to(device),
             torch.from_numpy(np.stack(castling)).long().to(device),
             torch.tensor(ep, device=device),
         )
-        for board, row in zip(part, scores.float().cpu().numpy()):
+        chances = torch.sigmoid(win.float()).tolist()
+        for board, row, chance in zip(part, scores.float().cpu().numpy(), chances):
             moves = [m for m in board.legal_moves if m.promotion in (None, chess.QUEEN)]
+            if avoid_repeats and chance > WINNING:
+                moves = [m for m in moves if not _repeats(board, m)] or moves
             picked.append(moves[int(row[[move_to_index(m, board.turn) for m in moves]].argmax())])
     return picked

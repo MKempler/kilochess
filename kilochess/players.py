@@ -142,12 +142,13 @@ def lc0_player(weights: str, path: str | None = None):
     return play
 
 
-def net_player(weights: str):
-    """One of our own models: the move it likes best, from one look at the board."""
+def net_player(weights: str, avoid_repeats: bool = False):
+    """One of our own models: the move it likes best, from one look at the board.
+    avoid_repeats is a rule outside the model, see best_moves."""
     from kilochess.model import best_moves, load  # only needs torch when used
 
     model = load(weights)
-    return lambda board: best_moves(model, [board])[0]
+    return lambda board: best_moves(model, [board], avoid_repeats=avoid_repeats)[0]
 
 
 PLAYERS = {
