@@ -119,10 +119,11 @@ def make_batch(
 
 class Batches(torch.utils.data.IterableDataset):
     """Full batches from the shards in order (they are already shuffled). With
-    several workers, each one takes every n-th batch."""
+    several workers, each one takes every n-th batch. skip leaves out the first
+    batches, to carry on with a run that had already used them."""
 
-    def __init__(self, folder: str, size: int, teacher_share: float = 0.8):
-        self.size, self.teacher_share = size, teacher_share
+    def __init__(self, folder: str, size: int, teacher_share: float = 0.8, skip: int = 0):
+        self.size, self.teacher_share, self.skip = size, teacher_share, skip
         self.shards = sorted(glob.glob(os.path.join(folder, "train-*.bin")))
         if not self.shards:
             raise FileNotFoundError(f"no shards in {folder}")
@@ -142,7 +143,8 @@ class Batches(torch.utils.data.IterableDataset):
                 labels = np.memmap(label_path, LABEL, "r")
                 records = records[: len(labels)]
             for at in range(0, len(records) - step + 1, step):
-                if count % workers == worker:
+                # counted from the first one used, so the workers stay in order
+                if count >= self.skip and (count - self.skip) % workers == worker:
                     part = slice(at, at + step)
                     batch = make_batch(
                         np.array(records[part]),

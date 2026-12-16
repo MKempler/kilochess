@@ -113,3 +113,18 @@ def test_stops_where_the_teacher_stopped(tmp_path):
     labels["moves"][:, 0], labels["probs"][:, 0] = records["moves"][:50, 0], 65535
     labels.tofile(tmp_path / "train-000.teacher")
     assert len(list(Batches(str(tmp_path), 8))) == 2
+
+
+def test_skip_carries_on_in_the_same_order(tmp_path):
+    boards = random_boards(240)
+    records = make_records(boards, [[(options(b)[0], i)] for i, b in enumerate(boards)])
+    records.tofile(tmp_path / "train-000.bin")
+
+    def seen(skip, workers):
+        stream = Batches(str(tmp_path), 8, teacher_share=0, skip=skip)
+        loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=workers)
+        return [b["win"][0].item() for b in loader]
+
+    everything = seen(0, 0)
+    assert len(everything) == 10
+    assert seen(3, 0) == seen(3, 2) == everything[3:]
