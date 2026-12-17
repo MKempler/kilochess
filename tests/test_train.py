@@ -9,7 +9,8 @@ torch = pytest.importorskip("torch")
 
 import kilochess.train as training  # noqa: E402
 from kilochess import players  # noqa: E402
-from kilochess.batches import LABEL  # noqa: E402
+from kilochess.batches import LABEL, make_batch  # noqa: E402
+from kilochess.model import Config, Model  # noqa: E402
 from kilochess.train import parser, speed_at, train  # noqa: E402
 from test_batches import make_records, options, random_boards  # noqa: E402
 
@@ -95,3 +96,25 @@ def test_resuming_with_other_settings_is_refused(data, tmp_path):
     small_run(data, tmp_path)
     with pytest.raises(ValueError, match="lr"):
         small_run(data, tmp_path, "--lr", "0.01", "--resume")
+
+
+def test_a_batch_in_parts_gives_the_same_gradients(data):
+    boards = data[1][:64]
+    batch = make_batch(make_records(boards, [[(max(options(b)), 50)] for b in boards]))
+    torch.manual_seed(0)
+    model = Model(Config(dim=16, layers=2, passes=2, hidden=16))
+
+    def gradients(split):
+        model.zero_grad()
+        loss = training.add_gradients(model, batch, split)
+        return loss, torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])
+
+    (loss, whole), (loss_in_parts, parts) = gradients(1), gradients(4)
+    assert loss_in_parts.item() == pytest.approx(loss.item(), rel=1e-5)
+    assert (parts - whole).abs().max() < 1e-4 * whole.abs().max()
+
+
+def test_a_batch_that_does_not_split_evenly_is_refused(data, tmp_path):
+    with pytest.raises(ValueError, match="evenly"):
+        small_run(data, tmp_path, "--split", "3")
+    assert small_run(data, tmp_path, "--split", "4")["val_best"] > 0.5

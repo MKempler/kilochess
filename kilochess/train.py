@@ -40,6 +40,18 @@ def losses(model, batch: dict) -> tuple[torch.Tensor, torch.Tensor]:
     return move_loss, F.binary_cross_entropy_with_logits(win, batch["win"])
 
 
+def add_gradients(model, batch: dict, split: int = 1) -> torch.Tensor:
+    """Backpropagate one batch and return its move loss. In parts it needs less
+    memory, and the gradients add up to the same thing."""
+    total = 0.0
+    for k in range(split):
+        part = {name: v.chunk(split)[k] for name, v in batch.items()}
+        move_loss, win_loss = losses(model, part)
+        ((move_loss + 0.5 * win_loss) / split).backward()
+        total += move_loss.detach() / split
+    return total
+
+
 @torch.no_grad()
 def validate(model, batches: list[dict]) -> tuple[float, float]:
     """Move loss against Stockfish's lines, and how often the first choice agrees."""
@@ -96,6 +108,8 @@ def train(args) -> dict:
     muon = torch.optim.Muon(big, lr=args.lr, momentum=0.95, weight_decay=0)
     adam = torch.optim.AdamW(rest, lr=args.adam_lr, weight_decay=0)
 
+    if args.batch % args.split:
+        raise ValueError("the batch must divide evenly by --split")
     steps = int(args.positions) // args.batch
     warmup = max(1, min(500, steps // 10))
     round_from = int(0.6 * steps)
@@ -156,8 +170,7 @@ def train(args) -> dict:
         for opt, lr in ((muon, args.lr), (adam, args.adam_lr)):
             for group in opt.param_groups:
                 group["lr"] = lr * speed_at(step, steps, warmup)
-        move_loss, win_loss = losses(run, batch)
-        (move_loss + 0.5 * win_loss).backward()
+        move_loss = add_gradients(run, batch, args.split)
         for opt in (muon, adam):
             opt.step()
             opt.zero_grad(set_to_none=True)
@@ -226,6 +239,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--hidden", type=int, default=136)
     p.add_argument("--positions", type=float, default=20e6)
     p.add_argument("--batch", type=int, default=1024)
+    p.add_argument("--split", type=int, default=1, help="do each batch in parts, to save memory")
     p.add_argument("--lr", type=float, default=0.02, help="Muon, for the 4-bit weights")
     p.add_argument("--adam-lr", type=float, default=0.003, help="everything else")
     p.add_argument("--teacher-share", type=float, default=0.8)
