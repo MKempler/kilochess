@@ -7,6 +7,7 @@ kept next to each shard as a .teacher file with one LABEL per record.
 
 import glob
 import os
+import random
 
 import chess
 import numpy as np
@@ -28,6 +29,10 @@ SPARE = 16  # extra records per batch, to make up for skipped ones
 
 _BIT = np.uint64(1) << np.arange(64, dtype=np.uint64)
 _ROOKS = (chess.BB_H1, chess.BB_A1, chess.BB_H8, chess.BB_A8)
+
+
+def label_file(shard: str) -> str:
+    return shard.removesuffix(".bin") + ".teacher"
 
 
 def win_chance(cp: np.ndarray) -> np.ndarray:
@@ -120,37 +125,59 @@ def make_batch(
 class Batches(torch.utils.data.IterableDataset):
     """Full batches from the shards in order (they are already shuffled). With
     several workers, each one takes every n-th batch. skip leaves out the first
-    batches, to carry on with a run that had already used them."""
+    batches, to carry on with a run that had already used them.
 
-    def __init__(self, folder: str, size: int, teacher_share: float = 0.8, skip: int = 0):
-        self.size, self.teacher_share, self.skip = size, teacher_share, skip
-        self.shards = sorted(glob.glob(os.path.join(folder, "train-*.bin")))
-        if not self.shards:
+    More than one trip goes through the data again. Every later trip takes the
+    shards in another order and cuts them in other places, so no batch comes back."""
+
+    def __init__(
+        self, folder: str, size: int, teacher_share: float = 0.8, skip: int = 0, trips: int = 1
+    ):
+        self.size, self.teacher_share, self.skip, self.trips = size, teacher_share, skip, trips
+        self.shards = []  # (path, number of records to use)
+        paths = sorted(glob.glob(os.path.join(folder, "train-*.bin")))
+        if not paths:
             raise FileNotFoundError(f"no shards in {folder}")
+        for path in paths:
+            records = os.path.getsize(path) // RECORD.itemsize
+            if teacher_share:
+                # a shard can be labelled only up to some point
+                if not os.path.exists(label_file(path)):
+                    break
+                records = min(records, os.path.getsize(label_file(path)) // LABEL.itemsize)
+            self.shards.append((path, records))
+
+    def places(self):
+        """The shard and the records of every batch, in the order they are used."""
+        step = self.size + SPARE
+        for trip in range(self.trips):
+            shards = list(self.shards)
+            if trip:
+                random.Random(trip).shuffle(shards)
+            for path, records in shards:
+                for at in range(trip * step // self.trips, records - step + 1, step):
+                    yield path, slice(at, at + step)
+
+    def available(self) -> int:
+        """How many batches there are in all trips together."""
+        return sum(1 for _ in self.places())
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
         worker, workers = (info.id, info.num_workers) if info else (0, 1)
-        step, count = self.size + SPARE, 0
-        for path in self.shards:
-            records = np.memmap(path, RECORD, "r")
-            labels = None
-            if self.teacher_share:
-                # a shard can be labelled only up to some point
-                label_path = path.removesuffix(".bin") + ".teacher"
-                if not os.path.exists(label_path):
-                    return
-                labels = np.memmap(label_path, LABEL, "r")
-                records = records[: len(labels)]
-            for at in range(0, len(records) - step + 1, step):
-                # counted from the first one used, so the workers stay in order
-                if count >= self.skip and (count - self.skip) % workers == worker:
-                    part = slice(at, at + step)
-                    batch = make_batch(
-                        np.array(records[part]),
-                        None if labels is None else np.array(labels[part]),
-                        self.teacher_share,
-                    )
-                    if len(batch["win"]) >= self.size:
-                        yield {k: v[: self.size] for k, v in batch.items()}
-                count += 1
+        opened = None
+        for count, (path, part) in enumerate(self.places()):
+            # counted from the first one used, so the workers stay in order
+            if count < self.skip or (count - self.skip) % workers != worker:
+                continue
+            if path != opened:
+                records = np.memmap(path, RECORD, "r")
+                labels = np.memmap(label_file(path), LABEL, "r") if self.teacher_share else None
+                opened = path
+            batch = make_batch(
+                np.array(records[part]),
+                None if labels is None else np.array(labels[part]),
+                self.teacher_share,
+            )
+            if len(batch["win"]) >= self.size:
+                yield {k: v[: self.size] for k, v in batch.items()}

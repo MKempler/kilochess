@@ -71,7 +71,7 @@ def speed_at(step: int, steps: int, warmup: int) -> float:
 
 
 # a run can only be resumed with the same values for these
-FIXED = "dim layers passes hidden positions batch lr adam_lr teacher_share seed".split()
+FIXED = "dim layers passes hidden positions trips batch lr adam_lr teacher_share seed".split()
 
 
 def save_state(path: str, state: dict) -> None:
@@ -113,6 +113,12 @@ def train(args) -> dict:
     steps = int(args.positions) // args.batch
     warmup = max(1, min(500, steps // 10))
     round_from = int(0.6 * steps)
+    enough = Batches(args.data, args.batch, args.teacher_share, trips=args.trips).available()
+    if steps > enough:
+        raise ValueError(
+            f"not enough data: {args.trips} trip(s) have {enough * args.batch} positions, "
+            f"this run needs {steps * args.batch}"
+        )
 
     os.makedirs(args.out, exist_ok=True)
     path = os.path.join(args.out, args.name)
@@ -128,7 +134,7 @@ def train(args) -> dict:
         del state
 
     stream = torch.utils.data.DataLoader(
-        Batches(args.data, args.batch, args.teacher_share, skip=done),
+        Batches(args.data, args.batch, args.teacher_share, skip=done, trips=args.trips),
         batch_size=None,
         num_workers=args.workers,
         prefetch_factor=8 if args.workers else None,
@@ -238,6 +244,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--passes", type=int, default=2)
     p.add_argument("--hidden", type=int, default=136)
     p.add_argument("--positions", type=float, default=20e6)
+    p.add_argument("--trips", type=int, default=1, help="how often to go through the data")
     p.add_argument("--batch", type=int, default=1024)
     p.add_argument("--split", type=int, default=1, help="do each batch in parts, to save memory")
     p.add_argument("--lr", type=float, default=0.02, help="Muon, for the 4-bit weights")

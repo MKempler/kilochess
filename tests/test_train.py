@@ -39,9 +39,9 @@ def data(tmp_path_factory):
     return folder, boards
 
 
-def small_run(data, out, *more):
+def small_run(data, out, *more, positions=3800):
     args = f"""--name t --data {data[0]} --out {out} --dim 16 --layers 1 --passes 2 --hidden 16
-        --positions 3800 --batch 32 --workers 0 --device cpu --no-compile"""
+        --positions {positions} --batch 32 --workers 0 --device cpu --no-compile"""
     return train(parser().parse_args([*args.split(), "--puzzles", "", *more]))
 
 
@@ -64,13 +64,13 @@ def one_thread():
     torch.set_num_threads(threads)
 
 
-# 118 steps, rounding starts after 70: stop before that, right at it and after it
-@pytest.mark.parametrize("crash_at", [45, 71, 95])
-def test_a_resumed_run_ends_up_the_same(data, tmp_path, monkeypatch, crash_at, one_thread):
-    often = ["--log-every", "10", "--save-minutes", "0"]
-    small_run(data, tmp_path, *often)
-    expected = (tmp_path / "t.kilo").read_bytes()
-    (tmp_path / "t.kilo").unlink()
+def check_resuming(data, out, monkeypatch, crash_at, **kw):
+    """Crash at a step, resume, and compare with a run that never stopped."""
+    often = ["--log-every", "10", "--save-minutes", "0", "--trips", str(kw.pop("trips", 1))]
+    small_run(data, out, *often, **kw)
+    expected = (out / "t.kilo").read_bytes()
+    steps = [r["step"] for r in map(json.loads, open(out / "t.jsonl")) if "step" in r]
+    (out / "t.kilo").unlink()
 
     real, calls = training.losses, []
 
@@ -83,13 +83,36 @@ def test_a_resumed_run_ends_up_the_same(data, tmp_path, monkeypatch, crash_at, o
     with monkeypatch.context() as m:
         m.setattr(training, "losses", crash)
         with pytest.raises(KeyboardInterrupt):
-            small_run(data, tmp_path, *often)
-    assert not (tmp_path / "t.kilo").exists()
+            small_run(data, out, *often, **kw)
+    assert not (out / "t.kilo").exists()
 
-    small_run(data, tmp_path, *often, "--resume")
-    assert (tmp_path / "t.kilo").read_bytes() == expected
-    steps = [r["step"] for r in map(json.loads, open(tmp_path / "t.jsonl")) if "step" in r]
+    small_run(data, out, *often, "--resume", **kw)
+    assert (out / "t.kilo").read_bytes() == expected
+    assert [r["step"] for r in map(json.loads, open(out / "t.jsonl")) if "step" in r] == steps
+    return steps
+
+
+# 118 steps, rounding starts after 70: stop before that, right at it and after it
+@pytest.mark.parametrize("crash_at", [45, 71, 95])
+def test_a_resumed_run_ends_up_the_same(data, tmp_path, monkeypatch, crash_at, one_thread):
+    steps = check_resuming(data, tmp_path, monkeypatch, crash_at)
     assert steps == [*range(10, 111, 10), 118]
+
+
+# 240 steps. The second trip starts after 125 and rounding after 144: stop in the
+# first trip, early in the second one, and after rounding started
+@pytest.mark.parametrize("crash_at", [65, 138, 195])
+def test_a_resumed_run_with_two_trips_ends_up_the_same(
+    data, tmp_path, monkeypatch, crash_at, one_thread
+):
+    steps = check_resuming(data, tmp_path, monkeypatch, crash_at, trips=2, positions=7680)
+    assert steps[-1] == 240
+
+
+def test_too_little_data_is_noticed_before_the_start(data, tmp_path):
+    with pytest.raises(ValueError, match="not enough data"):
+        small_run(data, tmp_path, positions=7680)
+    assert not list(tmp_path.iterdir())
 
 
 def test_resuming_with_other_settings_is_refused(data, tmp_path):

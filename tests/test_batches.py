@@ -128,3 +128,27 @@ def test_skip_carries_on_in_the_same_order(tmp_path):
     everything = seen(0, 0)
     assert len(everything) == 10
     assert seen(3, 0) == seen(3, 2) == everything[3:]
+
+
+def test_the_second_trip_has_the_same_positions_in_other_batches(tmp_path):
+    boards = random_boards(480)
+    records = make_records(boards, [[(options(b)[0], i)] for i, b in enumerate(boards)])
+    for k in range(4):
+        records[k * 120 : (k + 1) * 120].tofile(tmp_path / f"train-{k:03d}.bin")
+
+    def seen(skip=0, workers=0, trips=2):
+        stream = Batches(str(tmp_path), 8, teacher_share=0, skip=skip, trips=trips)
+        loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=workers)
+        return [tuple(b["win"].tolist()) for b in loader]
+
+    both = seen()
+    first, second = both[:20], both[20:]
+    assert first == seen(trips=1)
+    # starting half a batch in costs one batch per shard
+    assert len(second) == 16 == Batches(str(tmp_path), 8, 0, trips=2).available() - 20
+    assert not set(first) & set(second)
+    shards = [int(np.searchsorted(sorted(win for b in first for win in b), b[0]) // 40) for b in second]
+    assert sorted(set(shards)) == [0, 1, 2, 3] and shards != sorted(shards)
+    # carrying on in the first trip, where the second starts, and inside it
+    for skip in (7, 20, 29):
+        assert seen(skip) == seen(skip, workers=3) == both[skip:]
