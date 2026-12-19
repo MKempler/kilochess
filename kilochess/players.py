@@ -142,13 +142,16 @@ def lc0_player(weights: str, path: str | None = None):
     return play
 
 
-def net_player(weights: str, avoid_repeats: bool = False):
+def net_player(weights: str, avoid_repeats: bool = False, vary_opening: bool = False):
     """One of our own models: the move it likes best, from one look at the board.
-    avoid_repeats is a rule outside the model, see best_moves."""
+    avoid_repeats and vary_opening are rules outside the model, see best_moves."""
     from kilochess.model import best_moves, load  # only needs torch when used
 
     model = load(weights)
-    return lambda board: best_moves(model, [board], avoid_repeats=avoid_repeats)[0]
+    rng = random.Random() if vary_opening else None
+    return lambda board: best_moves(
+        model, [board], avoid_repeats=avoid_repeats, vary_opening=rng
+    )[0]
 
 
 PLAYERS = {

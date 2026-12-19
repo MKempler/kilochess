@@ -62,9 +62,16 @@ def main() -> None:
     parser.add_argument(
         "--avoid-repeats", action="store_true", help="for net: don't repeat positions when winning"
     )
+    parser.add_argument(
+        "--vary-opening", action="store_true", help="for net: don't play the same first moves"
+    )
     args = parser.parse_args()
     if args.player == "net":
-        kwargs = {"weights": args.weights, "avoid_repeats": args.avoid_repeats}
+        kwargs = {
+            "weights": args.weights,
+            "avoid_repeats": args.avoid_repeats,
+            "vary_opening": args.vary_opening,
+        }
     else:
         kwargs = {"seed": args.seed}
     serve(args.player, players.PLAYERS[args.player](**kwargs))

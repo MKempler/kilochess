@@ -10,6 +10,7 @@ never under-promotes.
 """
 
 import os
+import random
 from dataclasses import asdict, dataclass
 
 import chess
@@ -24,6 +25,8 @@ from kilochess.rounding import Weight, pack, read_config, unpack_into
 
 
 WINNING = 0.6  # winning chances from which avoid_repeats turns down a repetition
+VARIED_MOVES = 4  # how many of its own first moves vary_opening picks at random
+NEARLY = 1 / 3  # among the moves it likes at least this much as much as its favourite
 
 
 @dataclass(frozen=True)
@@ -164,16 +167,28 @@ def _repeats(board: chess.Board, move: chess.Move) -> bool:
     return seen
 
 
+def _in_opening(board: chess.Board) -> bool:
+    return board.fullmove_number <= VARIED_MOVES and board.root() == chess.Board()
+
+
 @torch.no_grad()
 def best_moves(
-    model: Model, boards: list[chess.Board], batch: int = 1024, avoid_repeats: bool = False
+    model: Model,
+    boards: list[chess.Board],
+    batch: int = 1024,
+    avoid_repeats: bool = False,
+    vary_opening: random.Random | None = None,
 ) -> list[chess.Move]:
     """The legal move the model likes best on each board.
 
     The model only sees the current board, so it can repeat its way into a draw
     in a won game. With avoid_repeats, when it thinks it is winning, moves that
     bring back an earlier position of the game are skipped if there are others.
-    The second time already counts, since the third can be the opponent's move."""
+    The second time already counts, since the third can be the opponent's move.
+
+    It also plays the same game every time if the opponent does. With vary_opening,
+    its first moves in games from the normal start are drawn from its favourites, each
+    as often as it likes them."""
     device = model.square.raw.device
     picked = []
     for at in range(0, len(boards), batch):
@@ -189,5 +204,11 @@ def best_moves(
             moves = [m for m in board.legal_moves if m.promotion in (None, chess.QUEEN)]
             if avoid_repeats and chance > WINNING:
                 moves = [m for m in moves if not _repeats(board, m)] or moves
-            picked.append(moves[int(row[[move_to_index(m, board.turn) for m in moves]].argmax())])
+            liked = row[[move_to_index(m, board.turn) for m in moves]]
+            if vary_opening and _in_opening(board):
+                share = np.exp(liked - liked.max())
+                share[share < NEARLY] = 0
+                picked.append(vary_opening.choices(moves, share.tolist())[0])
+            else:
+                picked.append(moves[int(liked.argmax())])
     return picked
