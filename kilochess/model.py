@@ -25,8 +25,8 @@ from kilochess.rounding import Weight, pack, read_config, unpack_into
 
 
 WINNING = 0.6  # winning chances from which avoid_repeats turns down a repetition
-VARIED_MOVES = 4  # how many of its own first moves vary_opening picks at random
-NEARLY = 1 / 3  # among the moves it likes at least this much as much as its favourite
+VARIED_MOVES = 6  # how many of its own first moves vary_opening picks at random
+NEARLY = 1 / 5  # among the moves it likes at least this much as much as its favourite
 
 
 @dataclass(frozen=True)

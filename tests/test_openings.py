@@ -33,10 +33,14 @@ def test_black_varies_too():
     assert set(seen) == {"e7e5", "c7c5"}
 
 
-def test_only_the_first_four_moves_vary():
-    three, four = "g1f3 g8f6 b1c3 b8c6 g2g3 g7g6", "g1f3 g8f6 b1c3 b8c6 g2g3 g7g6 a2a4 a7a5"
-    assert len(picks(after(three), LIKES, SCORES)) == 2
-    assert set(picks(after(four), LIKES, SCORES)) == {"e2e4"}
+def test_a_move_liked_a_quarter_as_much_still_gets_played():
+    assert set(picks(chess.Board(), LIKES, [0.6, 0.15, 0.1])) == {"e2e4", "d2d4"}
+
+
+def test_only_the_first_six_moves_vary():
+    five = "g1f3 g8f6 b1c3 b8c6 g2g3 g7g6 f1g2 f8g7 e1g1 e8g8"
+    assert len(picks(after(five), LIKES, SCORES)) == 2
+    assert set(picks(after(five + " a1b1 a8b8"), LIKES, SCORES)) == {"e2e4"}
 
 
 def test_other_starting_positions_are_left_alone():
